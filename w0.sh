@@ -8,7 +8,8 @@
 #                   tls      TLS 1.3 handshakes, X25519 against X25519MLKEM768 (127.0.0.1 only)
 #                   lms      LMS at heights 10, 15, 20: key generation, sign, verify, sizes
 #                   hss      two-level LMS: verify cached and uncached, sizes
-#                   votes    one height's precommits for 4..100 validators, 4 signature modes
+#                   votes    one height's precommits for 4..100 validators, 6 signature modes
+#                   fndsa    FN-DSA (Falcon) 512 and 1024: key generation, sign, verify, sizes
 #                   keygen   LMS one-time keys per second on 1..all threads
 #   3. a machine description (CPU model and flags, cores, memory, kernel) — no host
 #      name, IP address or user name is recorded.
@@ -34,7 +35,7 @@ for b in bin/sigbench.linux-amd64 bin/pqbench.linux-amd64; do [ -x "$b" ] || chm
 TS=$(date -u +%Y%m%d-%H%M%S)
 RUN=out/w0-$LABEL-$TS
 SECS=${SECS:-3}
-PARTS=${PARTS:-kem,tls,lms,hss,votes,keygen}
+PARTS=${PARTS:-kem,tls,lms,hss,votes,fndsa,keygen}
 ncpu=$(nproc); load=$(cut -d' ' -f1 /proc/loadavg)
 echo "w0: label=$LABEL cpus=$ncpu load=$load parts=$PARTS secs=$SECS sigbench=$([ "${SKIP_SIG:-0}" = 1 ] && echo skip || echo run) full=${FULL:-0}"
 if awk -v l="$load" -v n="$ncpu" 'BEGIN{exit !(l > 0.7*n)}'; then

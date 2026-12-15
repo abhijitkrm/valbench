@@ -11,8 +11,11 @@
 //	       and the projected time to build a 2^20 tree that way.
 //	votes  verifying one height's precommits for 4, 8, 20, 50, 100 validators:
 //	       ed25519 (today), ed25519 + LMS (CometBFT now, decision D-7),
-//	       ML-DSA-65 + LMS (CometBFT once it ships ML-DSA-65); CPU per height on one
+//	       ML-DSA-65 + LMS (CometBFT once it ships ML-DSA-65), FN-DSA-512 alone and
+//	       with LMS (for comparison); CPU per height on one
 //	       thread, wall time per height on all threads, bytes per height.
+//	fndsa  FN-DSA (Falcon, draft FIPS 206) at 512 and 1024 with github.com/pornin/go-fn-dsa:
+//	       key generation, sign and verify on one thread, verify on all threads, sizes.
 //	kem    ML-KEM-768 key generation, encapsulation, decapsulation; X25519 for scale.
 //	tls    TLS 1.3 full handshakes over loopback (127.0.0.1 only): X25519 against
 //	       X25519MLKEM768, time per handshake and bytes each way.
@@ -24,6 +27,7 @@ package main
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -46,13 +50,14 @@ import (
 	"time"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
+	"github.com/pornin/go-fn-dsa/fndsa"
 	lmscommon "github.com/trailofbits/lms-go/lms/common"
 	"github.com/trailofbits/lms-go/lms/lms"
 )
 
 var (
 	secs  = flag.Float64("secs", 3, "seconds per timed loop")
-	parts = flag.String("part", "all", "parts to run: lms,hss,keygen,votes,kem,tls or all")
+	parts = flag.String("part", "all", "parts to run: lms,hss,keygen,votes,fndsa,kem,tls or all")
 	full  = flag.Bool("full", false, "also build the H20 W8 tree (about an hour on a validator core)")
 	quick = flag.Bool("quick", false, "small sizes, for a dry run")
 	label = flag.String("label", "", "label printed in the header")
@@ -255,6 +260,67 @@ type validator struct {
 	mlSig  []byte
 	lmsPub lms.LmsPublicKey
 	lmsSig lms.LmsSignature
+	fnPub  []byte
+	fnSig  []byte
+}
+
+// FN-DSA: raw message (no pre-hash), empty context, as the library's own benchmarks.
+func fnSign(sk, msg []byte) []byte {
+	sig, err := fndsa.Sign(nil, sk, fndsa.DOMAIN_NONE, crypto.Hash(0), msg)
+	if err != nil {
+		panic(err)
+	}
+	return sig
+}
+
+func fnVerify(vk, msg, sig []byte) bool {
+	return fndsa.Verify(vk, fndsa.DOMAIN_NONE, crypto.Hash(0), msg, sig)
+}
+
+func partFNDSA() {
+	tmax := runtime.GOMAXPROCS(0)
+	fmt.Printf("# fndsa: github.com/pornin/go-fn-dsa v0.3.0; keygen, sign, verify one thread; verify_all = %d threads\n", tmax)
+	msg := randBytes(160)
+	for _, logn := range []uint{9, 10} {
+		name := fmt.Sprintf("fndsa%d", 1<<logn)
+		var sk, vk []byte
+		row("fndsa", name+"_keygen", timeLoop(func() {
+			var err error
+			if sk, vk, err = fndsa.KeyGen(logn, nil); err != nil {
+				panic(err)
+			}
+		}), "us", "")
+		var sig []byte
+		row("fndsa", name+"_sign", timeLoop(func() { sig = fnSign(sk, msg) }), "us", "floating point, constant time")
+		row("fndsa", name+"_verify", timeLoop(func() {
+			if !fnVerify(vk, msg, sig) {
+				panic("fndsa verify failed")
+			}
+		}), "us", "")
+		var total atomic.Int64
+		var stop atomic.Bool
+		var wg sync.WaitGroup
+		t0 := time.Now()
+		for j := 0; j < tmax; j++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for !stop.Load() {
+					if !fnVerify(vk, msg, sig) {
+						panic("fndsa verify failed")
+					}
+					total.Add(1)
+				}
+			}()
+		}
+		time.Sleep(dur())
+		stop.Store(true)
+		wg.Wait()
+		row("fndsa", name+"_verify_all", float64(total.Load())/time.Since(t0).Seconds(), "1/s", fmt.Sprintf("%d threads", tmax))
+		row("fndsa", name+"_pubkey_size", float64(len(vk)), "B", "")
+		row("fndsa", name+"_privkey_size", float64(len(sk)), "B", "")
+		row("fndsa", name+"_sig_size", float64(len(sig)), "B", "fixed size (padded)")
+	}
 }
 
 func partVotes() {
@@ -287,7 +353,11 @@ func partVotes() {
 		if err != nil {
 			panic(err)
 		}
-		vs[i] = validator{ep, ed25519.Sign(es, msg), mp, ml, lk[i%nl].Public(), ls}
+		fs, fp, err := fndsa.KeyGen(9, nil)
+		if err != nil {
+			panic(err)
+		}
+		vs[i] = validator{ep, ed25519.Sign(es, msg), mp, ml, lk[i%nl].Public(), ls, fp, fnSign(fs, msg)}
 	}
 	lsz, _ := vs[0].lmsSig.ToBytes()
 	type mode struct {
@@ -304,6 +374,10 @@ func partVotes() {
 		{"mldsa65+lms", func(v *validator) bool {
 			return mldsa65.Verify(v.mlPub, msg, nil, v.mlSig) && v.lmsPub.Verify(msg, v.lmsSig)
 		}, mldsa65.SignatureSize + len(lsz)},
+		{"fndsa512", func(v *validator) bool { return fnVerify(v.fnPub, msg, v.fnSig) }, len(vs[0].fnSig)},
+		{"fndsa512+lms", func(v *validator) bool {
+			return fnVerify(v.fnPub, msg, v.fnSig) && v.lmsPub.Verify(msg, v.lmsSig)
+		}, len(vs[0].fnSig) + len(lsz)},
 	}
 	for _, n := range ns {
 		set := vs[:n]
@@ -364,8 +438,16 @@ type countConn struct {
 	r, w *atomic.Int64
 }
 
-func (c countConn) Read(b []byte) (int, error)  { n, err := c.Conn.Read(b); c.r.Add(int64(n)); return n, err }
-func (c countConn) Write(b []byte) (int, error) { n, err := c.Conn.Write(b); c.w.Add(int64(n)); return n, err }
+func (c countConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.r.Add(int64(n))
+	return n, err
+}
+func (c countConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	c.w.Add(int64(n))
+	return n, err
+}
 
 func selfCert() tls.Certificate {
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), crand.Reader)
@@ -448,7 +530,7 @@ func main() {
 	steps := []struct {
 		p string
 		f func()
-	}{{"kem", partKEM}, {"tls", partTLS}, {"lms", partLMS}, {"hss", partHSS}, {"votes", partVotes}, {"keygen", partKeygen}}
+	}{{"kem", partKEM}, {"tls", partTLS}, {"lms", partLMS}, {"hss", partHSS}, {"votes", partVotes}, {"fndsa", partFNDSA}, {"keygen", partKeygen}}
 	for _, s := range steps {
 		if want(s.p) {
 			t0 := time.Now()

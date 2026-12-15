@@ -104,8 +104,8 @@ when the lower tree changes) and without. Expect cached verify to equal one LMS 
 (about 320 µs for W4) and uncached to be twice that; signature 5,716 B (W4) or 3,604 B
 (W8) for 20 + 20.
 
-**votes (about 3 minutes).** The real consensus job: checking one height's precommits
-for 4, 8, 20, 50 and 100 validators, in four modes:
+**votes (about 4-5 minutes).** The real consensus job: checking one height's precommits
+for 4, 8, 20, 50 and 100 validators, in six modes:
 
 | Mode | What it is |
 |---|---|
@@ -113,6 +113,8 @@ for 4, 8, 20, 50 and 100 validators, in four modes:
 | ed25519 + LMS | CometBFT now, with LMS in the vote extension (decision D-7) |
 | ML-DSA-65 | the consensus key alone, after CometBFT v0.40 |
 | ML-DSA-65 + LMS | the final design |
+| FN-DSA-512 | comparison: Falcon as the consensus key instead of ML-DSA-65 |
+| FN-DSA-512 + LMS | comparison: the final design with Falcon |
 
 Each reports CPU per height on one thread, wall time per height with all threads
 sharing the votes, and signature bytes per height. CometBFT checks votes as they
@@ -127,6 +129,24 @@ best case. Expectations at 20 validators:
 
 At 100 validators, five times the CPU and bytes. LMS verification dominates; that is
 the number that decides W4 against W8.
+
+**fndsa (under 1 minute).** FN-DSA (Falcon, NIST draft FIPS 206) with
+`github.com/pornin/go-fn-dsa` v0.3.0, at 512 (level 1) and 1024 (level 5): key
+generation, sign and verify on one thread, verifications per second on all threads,
+and sizes. It is here as the small-signature alternative to ML-DSA-65: a 666-byte
+signature against 3,309. Sizes are fixed: public key 897 / 1,793 B, signature 666 /
+1,280 B. Not yet measured on this machine; laptop (Apple arm64) figures for scale:
+
+| Operation | FN-DSA-512 | FN-DSA-1024 |
+|---|---|---|
+| key generation | about 5.6 ms | about 22 ms |
+| sign | about 0.34 ms | about 0.85 ms |
+| verify | about 27 µs | about 58 µs |
+
+Expect the Xeon somewhat slower (no wide-vector code in this library); verify should
+stay close to ML-DSA-65's 24.8 µs here, signing several times slower than ML-DSA-65's
+192 µs. Signing uses floating point, which is why FN-DSA is harder to put in hardware
+signers and why it is a comparison, not the plan.
 
 **keygen (about 1 minute).** LMS one-time keys built per second on 1, 2, 4, 8, 16 and
 all threads, and the projected time to build a height-20 tree that way. A signer can
@@ -147,6 +167,8 @@ its own. Expect about 1,300 keys per second per core for W4 (a height-20 tree in
 4. **Hybrid TLS.** On, unless the handshake cost is unexpectedly large.
 5. **Gas for ML-DSA transactions.** From ML-DSA-65 verify against secp256k1 recover
    on one core.
+6. **FN-DSA or ML-DSA.** Whether FN-DSA-512's smaller signature (and bytes per height)
+   is worth its slower signing and floating-point signer.
 
 ## Files in the result
 
