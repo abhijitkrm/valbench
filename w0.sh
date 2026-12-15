@@ -60,7 +60,9 @@ log "machine description"
 
 if [ "${SKIP_SIG:-0}" != 1 ]; then
   log "step 1/2: sigbench (about 20-25 min)"
-  bash sigbench.sh "$LABEL" > "$RUN/sigbench.out" 2>&1 || log "sigbench exited $? (see sigbench.out)"
+  t0=$(date +%s)
+  bash sigbench.sh "$LABEL" 2>&1 | tee "$RUN/sigbench.out" || log "sigbench exited $? (see sigbench.out)"
+  log "step 1/2 done in $(( ($(date +%s) - t0) / 60 )) min"
   mv out/sig-"$LABEL"-*.tsv* "$RUN"/ 2>/dev/null || true
 fi
 
@@ -69,8 +71,11 @@ IFS=, read -ra P <<< "$PARTS"
 for p in "${P[@]}"; do
   log "  pqbench $p"
   extra=""; [ "${FULL:-0}" = 1 ] && extra="-full"
-  nice -n 19 ./bin/pqbench.linux-amd64 -part "$p" -secs "$SECS" -label "$LABEL" $extra > "$RUN/pqbench-$p.tsv" 2> "$RUN/pqbench-$p.err" \
+  t0=$(date +%s)
+  nice -n 19 ./bin/pqbench.linux-amd64 -part "$p" -secs "$SECS" -label "$LABEL" $extra 2> "$RUN/pqbench-$p.err" \
+    | tee "$RUN/pqbench-$p.tsv" | awk -F'\t' '/^#/{print "    " $0; fflush(); next} $1=="part"{next} {printf "    %-40s %14s %-8s %s\n", $2, $3, $4, $5; fflush()}' \
     || log "  pqbench $p exited $? (see pqbench-$p.err)"
+  log "  pqbench $p done in $(( $(date +%s) - t0 )) s"
 done
 
 tar -czf "$RUN.tar.gz" -C out "$(basename "$RUN")"

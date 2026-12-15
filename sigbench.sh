@@ -178,10 +178,17 @@ RES=$OUT/sig-$LABEL-$(date +%Y%m%d-%H%M%S).tsv
   echo "# columns	layout	op	threads	sigs_per_s	us_per_sig_per_thread"
 } > "$RES"
 
+nlay=$(echo "$LAYOUTS" | grep -c .)
+per=$(( 85 * SECS / 2 ))
+echo "sigbench: $nlay layouts, about $per s each, about $(( nlay * per / 60 )) min in total; each result prints as it finishes"
+li=0
 echo "$LAYOUTS" | while IFS='|' read -r lname list; do
   [ -n "$lname" ] || continue
+  li=$((li + 1))
   n=$(cnt "$list")
-  echo "sigbench: layout $lname ($n threads on CPUs $list)"
+  echo
+  echo "sigbench: [$(date -u +%H:%M:%S) UTC] layout $li/$nlay: $lname ($n threads on CPUs $list), about $(( (nlay - li + 1) * per / 60 )) min left"
+  printf '  %-28s %14s %18s\n' operation "sigs/s total" "us/sig per thread"
   args="-threads $n -secs $SECS -label $lname"
   [ -n "$ONLY" ] && args="$args -only $ONLY"
   case "$MODE" in
@@ -193,8 +200,15 @@ echo "$LAYOUTS" | while IFS='|' read -r lname list; do
     plain)
       if [ "$OS" = Linux ]; then taskset -c "$list" nice -n 19 "$BIN/sigbench.$SUF" $args
       else nice -n 19 "$BIN/sigbench.$SUF" $args; fi ;;
-  esac | tee /dev/stderr | grep -v '^#' >> "$RES" || true
-done 2>&1 | grep -e '^sigbench:' -e '^#' || true
+  esac | while IFS= read -r line; do
+    case "$line" in
+      '#'*) echo "  $line" ;;
+      *) echo "$line" >> "$RES"
+         IFS=$'\t' read -r _ op _ ps us <<< "$line"
+         printf '  %-28s %14s %18s\n' "$op" "$ps" "$us" ;;
+    esac
+  done || true
+done
 
 tab() { # tab <title> <awk expression of value> <format>
   echo; echo "sigbench: $1"
