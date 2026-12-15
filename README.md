@@ -1,0 +1,162 @@
+# W0 — post-quantum benchmark suite for the validator machine
+
+One command measures every post-quantum signing and key-exchange operation the
+production plan depends on, on the validator hardware itself (Xeon Gold 6154,
+2 × 18 cores, no SHA-256 CPU instructions). The numbers decide the LMS settings,
+the vote-extension cost per block, the TLS change and the gas price of ML-DSA
+transactions. Nothing here changes the machine.
+
+## How to run
+
+```
+git clone https://github.com/abhijitkrm/valbench.git && cd valbench
+tmux new -s w0              # or screen: the run takes about 45-60 minutes
+bash w0.sh validator-1      # any label; it is only written into the results
+```
+
+At the end it prints the path of one file, `out/w0-validator-1-<time>.tar.gz`.
+Send it back through this repository:
+
+```
+bash push-results.sh        # copies the newest out/w0-*.tar.gz into results/, commits, pushes
+```
+
+(or by hand: `cp out/w0-*.tar.gz results/ && git add results && git commit -m "W0 results" && git push`).
+Pushing needs write access to this repository from the machine (a token or a deploy key).
+
+Options: `DRY=1` prints the plan and runs nothing; `SKIP_SIG=1` skips step 1;
+`PARTS=lms,votes` runs only those parts; `FULL=1` adds the one-hour W8 height-20
+tree build; `FORCE=1` runs on a busy machine (not recommended).
+
+## Safety
+
+- Reads and writes only inside this folder. No downloads, no installs, no root.
+- No network: the TLS test talks to itself on 127.0.0.1.
+- Everything runs at the lowest CPU priority (nice 19); it refuses to start if the
+  load is above 70 % of the CPUs. Do not run it while this machine is signing for a
+  live network: even at low priority it shares caches and memory bandwidth.
+- Memory stays under 1 GB. Disk: a few MB of results.
+- The machine description records CPU model and flags, core and memory counts and the
+  kernel version. No host name, IP address or user name is recorded.
+
+## What runs, why, and what to expect
+
+Expectations come from the 10 Dec validator run (ML-DSA, SLH-DSA, ed25519) and the
+14 Dec Ryzen 7950X run. SHA-256-based schemes ran about 4.5 times slower on this Xeon
+than on the 7950X (SLH-DSA-128s verify 899 µs against 200 µs), because the Xeon has no
+SHA-256 instructions; the LMS expectations below assume the same ratio.
+
+### Step 1 — sigbench (about 20-25 minutes)
+
+Signing and verifying on 1 core, then on 2, 4, 8, 16 and 17 cores of one socket,
+with and without hyperthreads, split across both sockets, and the whole machine.
+Re-runs the 10 Dec measurement and adds the LMS rows, so everything comes from one
+session.
+
+| Measures | Why | Expect (one core) |
+|---|---|---|
+| ed25519 sign / verify | today's validator votes, the baseline | about 15 / 40 µs |
+| secp256k1 recover | today's account transactions, the gas baseline | not yet measured here (7950X: 99 µs, pure-Go build) |
+| ML-DSA-65 sign / verify | future consensus key and account key | about 190 / 25 µs |
+| SLH-DSA-128s, 128f | operator recovery key, release signing | 128s: about 0.9 s / 0.9 ms |
+| LMS height 10, W4 and W8 | the second vote signature | W4 about 350 / 320 µs; W8 about 2.4 / 2.6 ms |
+| Scaling to all cores | how verification spreads over 36 cores and 2 sockets | close to linear per physical core; hyperthreads add about 20-30 % |
+
+### Step 2 — pqbench
+
+**kem (about 1 minute).** ML-KEM-768 key generation, encapsulation and decapsulation,
+against X25519. ML-KEM is the post-quantum half of the hybrid key exchange.
+Expect each ML-KEM operation in the tens of microseconds, the same order as X25519,
+with 1,184-byte keys and 1,088-byte ciphertexts.
+
+**tls (about 1 minute).** Full TLS 1.3 handshakes, client and server both in the
+process, one at a time: classic X25519 against hybrid X25519MLKEM768. This decides
+whether the public endpoints switch to hybrid key exchange now (W7). Expect the hybrid
+handshake to cost about 0.2-0.5 ms more CPU and about 1.2 KB more each way; the laptop
+dry run showed 0.53 against 0.72 ms and 327 against 1,511 bytes sent by the client.
+Connections are long-lived, so this should be negligible: the expected outcome is
+"turn it on".
+
+**lms (about 15-20 minutes).** For W4 and W8 at tree heights 10, 15 and 20: the time to
+build the key (one thread, as the library does it), the memory the tree takes, sign
+and verify time, signature and public-key sizes. Height 20 W8 is projected from the
+per-key cost unless `FULL=1`.
+
+| Setting | Expect: build (one thread) | Expect: sign / verify | Signature |
+|---|---|---|---|
+| H10 W4 | about 1 s | about 350 / 320 µs | 2,508 B |
+| H15 W4 | about 25 s | the same | 2,668 B |
+| H20 W4 | about 12-15 minutes | the same | 2,828 B |
+| H10 W8 | about 6 s | about 2.4 / 2.6 ms | 1,452 B |
+| H15 W8 | about 3-4 minutes | the same | 1,612 B |
+| H20 W8 | about 1.5-2 hours (projected) | the same | 1,772 B |
+
+Sign and verify cost barely depend on the height; build time doubles with each extra
+level. A single tree of height 20 holds about a million signatures: at two blocks a
+second that is about 6 days of precommits, so a single tree is not enough on its own.
+That leads to the next part.
+
+**hss (about 1 minute).** Two LMS trees stacked: the upper tree signs the lower tree's
+public key, the lower tree signs votes. A 20 + 20 stack holds about a trillion
+signatures (effectively unlimited); only the small lower tree has to be rebuilt when it
+runs out. Measures verify with the upper signature already checked (it changes only
+when the lower tree changes) and without. Expect cached verify to equal one LMS verify
+(about 320 µs for W4) and uncached to be twice that; signature 5,716 B (W4) or 3,604 B
+(W8) for 20 + 20.
+
+**votes (about 3 minutes).** The real consensus job: checking one height's precommits
+for 4, 8, 20, 50 and 100 validators, in four modes:
+
+| Mode | What it is |
+|---|---|
+| ed25519 | today |
+| ed25519 + LMS | CometBFT now, with LMS in the vote extension (decision D-7) |
+| ML-DSA-65 | the consensus key alone, after CometBFT v0.40 |
+| ML-DSA-65 + LMS | the final design |
+
+Each reports CPU per height on one thread, wall time per height with all threads
+sharing the votes, and signature bytes per height. CometBFT checks votes as they
+arrive rather than all at once, so CPU per height is the cost and wall time is the
+best case. Expectations at 20 validators:
+
+| Mode | CPU per height | Wall per height | Bytes per height |
+|---|---|---|---|
+| ed25519 | about 0.8 ms | about 0.1 ms | 1.3 KB |
+| ed25519 + LMS (W4) | about 7 ms | about 0.4-0.6 ms | 51 KB |
+| ML-DSA-65 + LMS (W4) | about 7 ms | about 0.4-0.6 ms | 116 KB |
+
+At 100 validators, five times the CPU and bytes. LMS verification dominates; that is
+the number that decides W4 against W8.
+
+**keygen (about 1 minute).** LMS one-time keys built per second on 1, 2, 4, 8, 16 and
+all threads, and the projected time to build a height-20 tree that way. A signer can
+build its next tree in the background in parallel, which the library does not do on
+its own. Expect about 1,300 keys per second per core for W4 (a height-20 tree in about
+30-60 seconds on all cores) and about 170 per core for W8.
+
+## What the results decide
+
+1. **W4 or W8.** W4 unless the bytes per height are a problem: W8 cuts the LMS
+   signature by about 42 % but makes verification about 8 times slower.
+2. **Tree shape.** Expected: a two-level stack (HSS), the lower tree small enough to
+   rebuild in under a minute in the background and large enough to last at least a
+   day; the upper tree large enough that the whole key lasts years.
+3. **The vote-extension budget.** Verification per height at the expected validator
+   count must stay a small share of the block time. If it is not, the parallel
+   verification in the vote-extension handler becomes a requirement.
+4. **Hybrid TLS.** On, unless the handshake cost is unexpectedly large.
+5. **Gas for ML-DSA transactions.** From ML-DSA-65 verify against secp256k1 recover
+   on one core.
+
+## Files in the result
+
+| File | Content |
+|---|---|
+| `machine.txt` | CPU, cores, memory, kernel, checksums of the two binaries |
+| `sig-<label>-*.tsv` | step 1 rows: layout, operation, threads, signatures per second, µs per signature |
+| `sigbench.out` | step 1 console output and summary tables |
+| `pqbench-<part>.tsv` | step 2 rows: part, name, value, unit, note |
+| `pqbench-<part>.err` | empty unless a part failed |
+| `progress.log` | start and end time of each step |
+
+A part that fails leaves its message in its `.err` file and the run continues.
