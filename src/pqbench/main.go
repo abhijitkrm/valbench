@@ -12,8 +12,13 @@
 //	votes  verifying one height's precommits for 4, 8, 20, 50, 100 validators:
 //	       ed25519 (today), ed25519 + LMS (CometBFT now, decision D-7),
 //	       ML-DSA-65 + LMS (CometBFT once it ships ML-DSA-65), FN-DSA-512 alone and
-//	       with LMS (for comparison); CPU per height on one
+//	       with LMS (for comparison), ML-DSA-65 + own LMS SHA-256 and SHA-256/192;
+//	       CPU per height on one
 //	       thread, wall time per height on all threads, bytes per height.
+//	lmsown our own RFC 8554 implementation (./lmsown: no allocation on verify, eight
+//	       chains per AVX2 SHA-256 call) against lms-go, SHA-256 and SHA-256/192,
+//	       W4 and W8: key generation, sign, verify, verifies per second on 1..all
+//	       threads, height-20 key generation on all threads, sizes.
 //	fndsa  FN-DSA (Falcon, draft FIPS 206) at 512 and 1024 with github.com/pornin/go-fn-dsa:
 //	       key generation, sign and verify on one thread, verify on all threads, sizes.
 //	kem    ML-KEM-768 key generation, encapsulation, decapsulation; X25519 for scale.
@@ -53,11 +58,12 @@ import (
 	"github.com/pornin/go-fn-dsa/fndsa"
 	lmscommon "github.com/trailofbits/lms-go/lms/common"
 	"github.com/trailofbits/lms-go/lms/lms"
+	"pqbench/lmsown"
 )
 
 var (
 	secs  = flag.Float64("secs", 3, "seconds per timed loop")
-	parts = flag.String("part", "all", "parts to run: lms,hss,keygen,votes,fndsa,kem,tls or all")
+	parts = flag.String("part", "all", "parts to run: lms,hss,keygen,votes,lmsown,fndsa,kem,tls or all")
 	full  = flag.Bool("full", false, "also build the H20 W8 tree (about an hour on a validator core)")
 	quick = flag.Bool("quick", false, "small sizes, for a dry run")
 	label = flag.String("label", "", "label printed in the header")
@@ -262,6 +268,153 @@ type validator struct {
 	lmsSig lms.LmsSignature
 	fnPub  []byte
 	fnSig  []byte
+	owPub  []byte // own LMS SHA-256 W4
+	owSig  []byte
+	o2Pub  []byte // own LMS SHA-256/192 W4
+	o2Sig  []byte
+}
+
+func ownKey(n, w, h, threads int) *lmsown.PrivateKey {
+	l, err := lmsown.LMSType(n, h)
+	if err != nil {
+		panic(err)
+	}
+	o, err := lmsown.OTSType(n, w)
+	if err != nil {
+		panic(err)
+	}
+	k, err := lmsown.GenerateKey(l, o, threads)
+	if err != nil {
+		panic(err)
+	}
+	return k
+}
+
+var refTC = map[[2]int]lmscommon.LmsAlgorithmType{{32, 10}: lmscommon.LMS_SHA256_M32_H10, {24, 10}: lmscommon.LMS_SHA256_M24_H10}
+var refOTS = map[[2]int]lmscommon.LmsOtsAlgorithmType{{32, 4}: lmscommon.LMOTS_SHA256_N32_W4, {32, 8}: lmscommon.LMOTS_SHA256_N32_W8,
+	{24, 4}: lmscommon.LMOTS_SHA256_N24_W4, {24, 8}: lmscommon.LMOTS_SHA256_N24_W8}
+
+// rate runs check on t goroutines for the timed loop and returns calls per second.
+func rate(t int, check func()) float64 {
+	var total atomic.Int64
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	t0 := time.Now()
+	for j := 0; j < t; j++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				check()
+				total.Add(1)
+			}
+		}()
+	}
+	time.Sleep(dur())
+	stop.Store(true)
+	wg.Wait()
+	return float64(total.Load()) / time.Since(t0).Seconds()
+}
+
+func partLMSOwn() {
+	tmax := runtime.GOMAXPROCS(0)
+	fmt.Printf("# lmsown: own RFC 8554 (hashing: %s) against lms-go; one thread unless marked; tree height 10\n", lmsown.Lanes())
+	msg := randBytes(160)
+	type set struct{ n, w int }
+	sets := []set{{32, 4}, {24, 4}, {32, 8}, {24, 8}}
+	verifiers := map[string]func(){}
+	for _, st := range sets {
+		name := fmt.Sprintf("n%d_w%d", st.n, st.w)
+		l, _ := lmsown.LMSType(st.n, 10)
+		o, _ := lmsown.OTSType(st.n, st.w)
+		t0 := time.Now()
+		k := ownKey(st.n, st.w, 10, 1)
+		kg := time.Since(t0)
+		row("lmsown", name+"_own_keygen_h10", kg.Seconds(), "s", "1024 one-time keys, one thread")
+		row("lmsown", name+"_own_keygen_leaf", float64(kg.Microseconds())/1024, "us", "per one-time key, one thread")
+		pub := k.Public()
+		var sig []byte
+		k.SetIndex(0)
+		nsig := 0
+		row("lmsown", name+"_own_sign", timeLoop(func() {
+			if k.Remaining() == 0 {
+				k.SetIndex(0) // benchmark only: reuse is never allowed for real keys
+			}
+			var err error
+			if sig, err = k.Sign(msg); err != nil {
+				panic(err)
+			}
+			nsig++
+		}), "us", "")
+		row("lmsown", name+"_own_verify", timeLoop(func() {
+			if !lmsown.Verify(pub, msg, sig) {
+				panic("own LMS verify failed: " + name)
+			}
+		}), "us", "")
+		// lms-go, same parameters, same process
+		rk, err := lms.NewPrivateKey(refTC[[2]int{st.n, 10}], refOTS[[2]int{st.n, st.w}])
+		if err != nil {
+			panic(err)
+		}
+		rs, err := rk.Sign(msg, nil)
+		if err != nil {
+			panic(err)
+		}
+		rp := rk.Public()
+		rb, _ := rs.ToBytes()
+		if !lmsown.Verify(rp.ToBytes(), msg, rb) {
+			panic("own verify rejects lms-go signature: " + name)
+		}
+		row("lmsown", name+"_lmsgo_verify", timeLoop(func() {
+			if !rp.Verify(msg, rs) {
+				panic("lms-go verify failed: " + name)
+			}
+		}), "us", "")
+		row("lmsown", name+"_sig_size", float64(lmsown.SigLen(l, o)), "B", "height 10; +"+fmt.Sprint(st.n)+" B per extra level of height")
+		row("lmsown", name+"_pub_size", float64(lmsown.PubLen(l)), "B", "")
+		if st.w == 4 {
+			p, sg := pub, sig
+			verifiers["own_"+name] = func() {
+				if !lmsown.Verify(p, msg, sg) {
+					panic("own verify failed")
+				}
+			}
+			if st.n == 32 {
+				verifiers["lmsgo_"+name] = func() {
+					if !rp.Verify(msg, rs) {
+						panic("lms-go verify failed")
+					}
+				}
+			}
+		}
+	}
+	// verifies per second as threads grow
+	ths := []int{1, 2, 4, 8, 16, tmax / 2, tmax}
+	for _, v := range []string{"lmsgo_n32_w4", "own_n32_w4", "own_n24_w4"} {
+		seen := map[int]bool{}
+		for _, t := range ths {
+			if t < 1 || t > tmax || seen[t] {
+				continue
+			}
+			seen[t] = true
+			row("lmsown", fmt.Sprintf("%s_verify_per_s_%dthreads", v, t), rate(t, verifiers[v]), "1/s", "")
+		}
+	}
+	// height-20 trees on all threads (height 15 with -quick)
+	hb := 20
+	if *quick {
+		hb = 15
+	}
+	for _, n := range []int{32, 24} {
+		t0 := time.Now()
+		k := ownKey(n, 4, hb, tmax)
+		row("lmsown", fmt.Sprintf("n%d_w4_own_keygen_h%d_%dthreads", n, hb, tmax), time.Since(t0).Seconds(), "s", fmt.Sprintf("%d one-time keys", 1<<hb))
+		l, _ := lmsown.LMSType(n, 20)
+		o, _ := lmsown.OTSType(n, 4)
+		row("lmsown", fmt.Sprintf("n%d_w4_sig_size_h20", n), float64(lmsown.SigLen(l, o)), "B", "")
+		row("lmsown", fmt.Sprintf("n%d_w4_hss_20_20_sig_size", n), float64(4+2*lmsown.SigLen(l, o)+lmsown.PubLen(l)), "B", "two levels")
+		_ = k
+	}
 }
 
 // FN-DSA: raw message (no pre-hash), empty context, as the library's own benchmarks.
@@ -341,6 +494,12 @@ func partVotes() {
 		go func(i int) { defer wg.Done(); lk[i] = mustKey(10, 4) }(i)
 	}
 	wg.Wait()
+	ok32 := make([]*lmsown.PrivateKey, nl)
+	ok24 := make([]*lmsown.PrivateKey, nl)
+	for i := range ok32 {
+		ok32[i] = ownKey(32, 4, 10, 0)
+		ok24[i] = ownKey(24, 4, 10, 0)
+	}
 	vs := make([]validator, maxN)
 	for i := range vs {
 		ep, es, _ := ed25519.GenerateKey(crand.Reader)
@@ -357,7 +516,16 @@ func partVotes() {
 		if err != nil {
 			panic(err)
 		}
-		vs[i] = validator{ep, ed25519.Sign(es, msg), mp, ml, lk[i%nl].Public(), ls, fp, fnSign(fs, msg)}
+		s32, err := ok32[i%nl].Sign(msg)
+		if err != nil {
+			panic(err)
+		}
+		s24, err := ok24[i%nl].Sign(msg)
+		if err != nil {
+			panic(err)
+		}
+		vs[i] = validator{ep, ed25519.Sign(es, msg), mp, ml, lk[i%nl].Public(), ls, fp, fnSign(fs, msg),
+			ok32[i%nl].Public(), s32, ok24[i%nl].Public(), s24}
 	}
 	lsz, _ := vs[0].lmsSig.ToBytes()
 	type mode struct {
@@ -378,6 +546,12 @@ func partVotes() {
 		{"fndsa512+lms", func(v *validator) bool {
 			return fnVerify(v.fnPub, msg, v.fnSig) && v.lmsPub.Verify(msg, v.lmsSig)
 		}, len(vs[0].fnSig) + len(lsz)},
+		{"mldsa65+lmsown", func(v *validator) bool {
+			return mldsa65.Verify(v.mlPub, msg, nil, v.mlSig) && lmsown.Verify(v.owPub, msg, v.owSig)
+		}, mldsa65.SignatureSize + len(vs[0].owSig)},
+		{"mldsa65+lmsown192", func(v *validator) bool {
+			return mldsa65.Verify(v.mlPub, msg, nil, v.mlSig) && lmsown.Verify(v.o2Pub, msg, v.o2Sig)
+		}, mldsa65.SignatureSize + len(vs[0].o2Sig)},
 	}
 	for _, n := range ns {
 		set := vs[:n]
@@ -530,7 +704,7 @@ func main() {
 	steps := []struct {
 		p string
 		f func()
-	}{{"kem", partKEM}, {"tls", partTLS}, {"lms", partLMS}, {"hss", partHSS}, {"votes", partVotes}, {"fndsa", partFNDSA}, {"keygen", partKeygen}}
+	}{{"kem", partKEM}, {"tls", partTLS}, {"lms", partLMS}, {"hss", partHSS}, {"votes", partVotes}, {"lmsown", partLMSOwn}, {"fndsa", partFNDSA}, {"keygen", partKeygen}}
 	for _, s := range steps {
 		if want(s.p) {
 			t0 := time.Now()

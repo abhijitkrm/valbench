@@ -8,7 +8,8 @@
 #                   tls      TLS 1.3 handshakes, X25519 against X25519MLKEM768 (127.0.0.1 only)
 #                   lms      LMS at heights 10, 15, 20: key generation, sign, verify, sizes
 #                   hss      two-level LMS: verify cached and uncached, sizes
-#                   votes    one height's precommits for 4..100 validators, 6 signature modes
+#                   votes    one height's precommits for 4..100 validators, 8 signature modes
+#                   lmsown   our own RFC 8554 LMS (AVX2, SHA-256 and SHA-256/192) against lms-go
 #                   fndsa    FN-DSA (Falcon) 512 and 1024: key generation, sign, verify, sizes
 #                   keygen   LMS one-time keys per second on 1..all threads
 #   3. a machine description (CPU model and flags, cores, memory, kernel) — no host
@@ -31,11 +32,11 @@ LABEL=${1:?usage: bash w0.sh <label>}
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE"
 [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || { echo "w0: needs Linux x86_64" >&2; exit 1; }
-for b in bin/sigbench.linux-amd64 bin/pqbench.linux-amd64; do [ -x "$b" ] || chmod +x "$b"; done
+for b in bin/sigbench.linux-amd64 bin/pqbench.linux-amd64 bin/lmsown.test.linux-amd64; do [ -x "$b" ] || chmod +x "$b"; done
 TS=$(date -u +%Y%m%d-%H%M%S)
 RUN=out/w0-$LABEL-$TS
 SECS=${SECS:-3}
-PARTS=${PARTS:-kem,tls,lms,hss,votes,fndsa,keygen}
+PARTS=${PARTS:-kem,tls,lms,hss,votes,lmsown,fndsa,keygen}
 ncpu=$(nproc); load=$(cut -d' ' -f1 /proc/loadavg)
 echo "w0: label=$LABEL cpus=$ncpu load=$load parts=$PARTS secs=$SECS sigbench=$([ "${SKIP_SIG:-0}" = 1 ] && echo skip || echo run) full=${FULL:-0}"
 if awk -v l="$load" -v n="$ncpu" 'BEGIN{exit !(l > 0.7*n)}'; then
@@ -68,6 +69,17 @@ if [ "${SKIP_SIG:-0}" != 1 ]; then
 fi
 
 log "step 2/2: pqbench parts $PARTS"
+case ",$PARTS," in *,lmsown,*)
+  # Prove the own LMS (AVX2 path forced on) against standard SHA-256, the RFC 8554 and
+  # SHA-256/192 known answers and lms-go, on this CPU, before timing it.
+  [ -x bin/lmsown.test.linux-amd64 ] || chmod +x bin/lmsown.test.linux-amd64
+  if LMSOWN_FORCE_AVX2=1 nice -n 19 ./bin/lmsown.test.linux-amd64 -test.count=1 -test.v > "$RUN/lmsown-tests.out" 2>&1; then
+    log "  lmsown correctness tests passed ($(grep -c '^--- PASS' "$RUN/lmsown-tests.out") tests; see lmsown-tests.out)"
+  else
+    log "  lmsown correctness tests FAILED (see lmsown-tests.out); its timings are not valid"
+    tail -20 "$RUN/lmsown-tests.out"
+  fi ;;
+esac
 IFS=, read -ra P <<< "$PARTS"
 for p in "${P[@]}"; do
   log "  pqbench $p"

@@ -105,7 +105,7 @@ when the lower tree changes) and without. Expect cached verify to equal one LMS 
 (W8) for 20 + 20.
 
 **votes (about 4-5 minutes).** The real consensus job: checking one height's precommits
-for 4, 8, 20, 50 and 100 validators, in six modes:
+for 4, 8, 20, 50 and 100 validators, in eight modes:
 
 | Mode | What it is |
 |---|---|
@@ -115,6 +115,8 @@ for 4, 8, 20, 50 and 100 validators, in six modes:
 | ML-DSA-65 + LMS | the final design |
 | FN-DSA-512 | comparison: Falcon as the consensus key instead of ML-DSA-65 |
 | FN-DSA-512 + LMS | comparison: the final design with Falcon |
+| ML-DSA-65 + own LMS | the final design with our own LMS implementation (below) |
+| ML-DSA-65 + own LMS SHA-256/192 | the same with 24-byte hashes |
 
 Each reports CPU per height on one thread, wall time per height with all threads
 sharing the votes, and signature bytes per height. CometBFT checks votes as they
@@ -129,6 +131,36 @@ best case. Expectations at 20 validators:
 
 At 100 validators, five times the CPU and bytes. LMS verification dominates; that is
 the number that decides W4 against W8.
+
+**lmsown (about 2-3 minutes).** Our own RFC 8554 LMS implementation (`src/pqbench/lmsown`),
+written because the first W0 run showed lms-go stops scaling past about 17 cores.
+It does not allocate on the verify path, and it hashes eight independent Winternitz
+chains at once with AVX2 (each chain step is exactly one SHA-256 block; this Xeon has
+no SHA-256 instructions). It also covers SHA-256/192 (24-byte hashes, NIST SP 800-208,
+RFC 9858), which makes signatures about 40 % smaller.
+
+Before timing it, w0.sh runs `bin/lmsown.test.linux-amd64`: the AVX2 code against
+Go's SHA-256 on random blocks, the RFC 8554 and SHA-256/192 known-answer vectors, and
+signatures exchanged both ways with lms-go for every hash size and Winternitz value.
+The log says "lmsown correctness tests passed"; if it says FAILED, the lmsown
+timings are not valid. The part's first line names the hashing path: it should say
+`avx2 x8` here.
+
+It reports, for SHA-256 and SHA-256/192 at W4 and W8 (tree height 10): key
+generation, sign and verify for our code and verify for lms-go side by side;
+verifies per second on 1, 2, 4, 8, 16, 36 and 72 threads for lms-go and ours; and
+height-20 key generation on all threads. Sizes: W4 signature 2,508 B (SHA-256) and
+1,500 B (SHA-256/192); a two-level 20 + 20 key 5,716 B and 3,532 B.
+
+Expectations (estimates; the laptop has no AVX2, where ours is already twice as fast
+as lms-go on one core and scales with cores while lms-go does not):
+
+| | lms-go (first run) | ours, expected |
+|---|---|---|
+| W4 SHA-256 verify, one core | 188 µs pinned, 314 µs unpinned | about 50-90 µs |
+| W4 SHA-256/192 verify | — | about 25 % less than SHA-256 |
+| verifies per second, all cores | about 10× one core | close to 30× one core or more |
+| height-20 W4 tree, all cores | 2.3 minutes (8 threads, no gain beyond) | well under a minute |
 
 **fndsa (under 1 minute).** FN-DSA (Falcon, NIST draft FIPS 206) with
 `github.com/pornin/go-fn-dsa` v0.3.0, at 512 (level 1) and 1024 (level 5): key
@@ -167,7 +199,10 @@ its own. Expect about 1,300 keys per second per core for W4 (a height-20 tree in
 4. **Hybrid TLS.** On, unless the handshake cost is unexpectedly large.
 5. **Gas for ML-DSA transactions.** From ML-DSA-65 verify against secp256k1 recover
    on one core.
-6. **FN-DSA or ML-DSA.** Whether FN-DSA-512's smaller signature (and bytes per height)
+6. **Our own LMS and SHA-256/192.** Whether our implementation is fast and scalable
+   enough to replace lms-go (decision D-2), and whether SHA-256/192's 40 % smaller
+   signatures are worth its smaller hash (decision D-8).
+7. **FN-DSA or ML-DSA.** Whether FN-DSA-512's smaller signature (and bytes per height)
    is worth its slower signing and floating-point signer.
 
 ## Files in the result
