@@ -1,3 +1,5 @@
+github.com/abhijitkrm/leanlms v0.2.0 h1:/6Cxx4zfLgX4nXukodVO0/kT3nExxy7LSfHPlFqZ0Zw=
+github.com/abhijitkrm/leanlms v0.2.0/go.mod h1:T5aqPVs59q7NKxGChM5syeW6KIyTAnhocMQcn5cZhig=
 github.com/cloudflare/circl v1.6.3 h1:9GPOhQGF9MCYUeXyMYlqTR6a5gTrgR/fBLXvUgtVcg8=
 github.com/cloudflare/circl v1.6.3/go.mod h1:2eXP6Qfat4O/Yhh8BznvKnJ+uzEoTQ6jVKJRn81BiS4=
 github.com/pornin/go-fn-dsa v0.3.0 h1:hZCWJ2VKM8rNQz9+5yoKiFr1m26ryyChwHodGck2NJ4=

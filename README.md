@@ -24,6 +24,22 @@ bash push-results.sh        # copies the newest out/w0-*.tar.gz into results/, c
 (or by hand: `cp out/w0-*.tar.gz results/ && git add results && git commit -m "W0 results" && git push`).
 Pushing needs write access to this repository from the machine (a token or a deploy key).
 
+### Run 3 (16 Dec): the released LMS library
+
+Runs 1 and 2 are done. Run 3 measures only the released library
+[abhijitkrm/leanlms](https://github.com/abhijitkrm/leanlms) v0.2.0 with the chosen
+parameters (two-level HSS, height 20 + 20, SHA-256, W4), about 10-15 minutes:
+
+```
+git pull
+SKIP_SIG=1 PARTS=lib bash w0.sh validator-1
+bash push-results.sh
+```
+
+Run it from a folder on the disk the validator's data lives on (or set
+`STATE_DIR=/path/on/that/disk`): the part times the signer's state-file writes, which
+wait for the disk. Details under **lib** below.
+
 Options: `DRY=1` prints the plan and runs nothing; `SKIP_SIG=1` skips step 1;
 `PARTS=lms,votes` runs only those parts; `FULL=1` adds the one-hour W8 height-20
 tree build; `FORCE=1` runs on a busy machine (not recommended).
@@ -35,7 +51,8 @@ tree build; `FORCE=1` runs on a busy machine (not recommended).
 - Everything runs at the lowest CPU priority (nice 19); it refuses to start if the
   load is above 70 % of the CPUs. Do not run it while this machine is signing for a
   live network: even at low priority it shares caches and memory bandwidth.
-- Memory stays under 1 GB. Disk: a few MB of results.
+- Memory stays under 1 GB. Disk: a few MB of results. The lib part writes one small
+  state file about 600 times with fsync, then deletes it.
 - The machine description records CPU model and flags, core and memory counts and the
   kernel version. No host name, IP address or user name is recorded.
 
@@ -131,6 +148,31 @@ best case. Expectations at 20 validators:
 
 At 100 validators, five times the CPU and bytes. LMS verification dominates; that is
 the number that decides W4 against W8.
+
+**lib (run 3, about 10-15 minutes).** The released library
+`github.com/abhijitkrm/leanlms` v0.2.0 (the lmsown code above, plus HSS signing, the
+`Signer` and its durable `FileStore`), with the D-8 parameters: HSS 20 + 20, SHA-256, W4.
+First w0.sh runs the library's own test suite, `bin/leanlms.test.linux-amd64`, from
+`leanlms-tests/` (RFC 8554, all RFC 9858 vectors including the height-20 rebuild, NIST
+ACVP, interoperability with trailofbits/lms-go, signer and state-file tests); the log
+says "leanlms v0.2.0 tests passed". Then it reports:
+
+- key generation (top tree), first start (first bottom tree), memory, sizes;
+- signing through the `Signer` with a `FileStore`: p50, p99, p99.9 and slowest
+  signature, separately for the 1 in 64 signatures that write the state, and the
+  state write alone (write, fsync, rename, folder fsync);
+- a cold restart: parse the private key, open the state, first signature possible;
+- HSS verify on one thread (both levels, and the bottom level alone, as a verifier
+  that caches the upper level would) and verifies per second on 1..all threads;
+- verify latency on one goroutine while a height-20 tree is built on all, half and a
+  quarter of the threads and on 4 (the background build of the next bottom tree);
+- one height's precommits for 4..100 validators with ML-DSA-65 + HSS, upper level
+  checked and cached, and against a one-level key; CPU, wall and bytes.
+
+Expected from the laptop and run 2: keygen and first start about 3 s each on all
+threads; HSS verify about 105 µs (two levels), bottom level alone about 53 µs;
+8 validators ML-DSA-65 + HSS about 1.1 ms CPU uncached, 0.68 ms cached, 67 KB.
+The state write is the unknown: on the laptop it takes about 10 ms.
 
 **lmsown (about 2-3 minutes).** Our own RFC 8554 LMS implementation (`src/pqbench/lmsown`),
 written because the first W0 run showed lms-go stops scaling past about 17 cores.

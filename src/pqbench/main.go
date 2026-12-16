@@ -21,13 +21,19 @@
 //	       threads, height-20 key generation on all threads, sizes.
 //	fndsa  FN-DSA (Falcon, draft FIPS 206) at 512 and 1024 with github.com/pornin/go-fn-dsa:
 //	       key generation, sign and verify on one thread, verify on all threads, sizes.
+//	lib    W0 run 3: the released library github.com/abhijitkrm/leanlms v0.2.0 with
+//	       HSS 20+20 SHA-256 W4 (D-8): key generation, first start and cold restart,
+//	       signing through the Signer with a FileStore (latency percentiles, the
+//	       state write alone), HSS verify on 1..all threads, verify latency while a
+//	       height-20 tree builds on all, half, a quarter and 4 threads, and votes
+//	       with ML-DSA-65 + HSS. Writes one small state file (-dir).
 //	kem    ML-KEM-768 key generation, encapsulation, decapsulation; X25519 for scale.
 //	tls    TLS 1.3 full handshakes over loopback (127.0.0.1 only): X25519 against
 //	       X25519MLKEM768, time per handshake and bytes each way.
 //
 // Output: tab-separated rows "part  name  value  unit  note"; lines starting with
 // # are comments. Nothing here touches the network beyond 127.0.0.1, and nothing
-// is written to disk.
+// is written to disk except the lib part's state file in -dir.
 package main
 
 import (
@@ -63,7 +69,7 @@ import (
 
 var (
 	secs  = flag.Float64("secs", 3, "seconds per timed loop")
-	parts = flag.String("part", "all", "parts to run: lms,hss,keygen,votes,lmsown,fndsa,kem,tls or all")
+	parts = flag.String("part", "all", "parts to run: lms,hss,keygen,votes,lmsown,fndsa,kem,tls,lib or all")
 	full  = flag.Bool("full", false, "also build the H20 W8 tree (about an hour on a validator core)")
 	quick = flag.Bool("quick", false, "small sizes, for a dry run")
 	label = flag.String("label", "", "label printed in the header")
@@ -704,7 +710,7 @@ func main() {
 	steps := []struct {
 		p string
 		f func()
-	}{{"kem", partKEM}, {"tls", partTLS}, {"lms", partLMS}, {"hss", partHSS}, {"votes", partVotes}, {"lmsown", partLMSOwn}, {"fndsa", partFNDSA}, {"keygen", partKeygen}}
+	}{{"kem", partKEM}, {"tls", partTLS}, {"lms", partLMS}, {"hss", partHSS}, {"votes", partVotes}, {"lmsown", partLMSOwn}, {"fndsa", partFNDSA}, {"keygen", partKeygen}, {"lib", partLib}}
 	for _, s := range steps {
 		if want(s.p) {
 			t0 := time.Now()
