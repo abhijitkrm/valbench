@@ -3,6 +3,7 @@
 
   python3 -I pqscen.py list              test IDs and one line each
   python3 -I pqscen.py run ID [ID ...]   run tests in order; each gets a fresh network
+  python3 -I pqscen.py run all           every test, in plan order (laptop first, then the validator machine)
 
 Each test writes results/<ID>-<UTC time>/: result.json (pass, checks, details),
 node logs and load.log. Every test ends with the standard checks:
@@ -534,7 +535,7 @@ def main():
         for k, (t, _) in TESTS.items():
             print(f"{k:6} {t}")
         return
-    ids = sys.argv[2:]
+    ids = list(TESTS) if sys.argv[2:] == ["all"] else sys.argv[2:]
     unknown = [i for i in ids if i not in TESTS]
     if unknown:
         sys.exit(f"unknown test IDs: {unknown}")
