@@ -226,7 +226,9 @@ func main() {
 			skipped.Add(1) // every account is full: the chain is not keeping up
 			continue
 		}
-		to := common.BigToAddress(big.NewInt(int64(1000 + i%5000)))
+		// Recipients well above the reserved range (precompiles and module accounts
+		// sit at low addresses and refuse funds).
+		to := common.BigToAddress(big.NewInt(int64(0x1000000 + i%5000)))
 		tx := types.NewTx(&types.DynamicFeeTx{ChainID: chainID, Nonce: nonce, GasTipCap: big.NewInt(1), GasFeeCap: fee, Gas: 21000, To: &to, Value: big.NewInt(1)})
 		stx, err := types.SignTx(tx, signer, a.key)
 		if err != nil {

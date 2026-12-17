@@ -2,14 +2,20 @@
 # init.sh N MODE — runs inside the pqnet image and writes /net/node0..node{N-1}.
 # MODE: ed25519 | mldsa | mixed (first half of the validators ML-DSA-65).
 # Each node runs in its own container with host name nodeI and default ports.
+# Env: FULLNODES=K adds non-validator nodes node{N}..node{N+K-1}; STAKES=a,b,c
+# gives validator i a self-bond of that many units of 1e21 atest (default 1 each);
+# SNAPSHOT_INTERVAL=B makes every node keep state-sync snapshots every B blocks;
+# PUBKEY_TYPES sets the genesis consensus key types allowed.
 set -euo pipefail
 N=$1 MODE=$2
+FULL=${FULLNODES:-0}
+IFS=, read -r -a STAKE <<< "${STAKES:-}"
 CHAIN=pqbench-1
 KR="--keyring-backend test"
 LOADKEYS=${LOADKEYS:-1024}
 TYPES=${PUBKEY_TYPES:-'["ed25519","ml_dsa_65"]'}
 cd /net
-echo "$N $MODE" > net.txt
+echo "$N $MODE $FULL" > net.txt
 for i in $(seq 0 $((N-1))); do
   algo=ed25519
   case $MODE in mldsa) algo=ml_dsa_65 ;; mixed) [ "$i" -lt $((N/2)) ] && algo=ml_dsa_65 ;; ed25519) ;; *) echo "init: MODE ed25519|mldsa|mixed" >&2; exit 1 ;; esac
@@ -36,16 +42,22 @@ evmd genesis bulk-add-genesis-account /tmp/load-accounts.json --home node0 >/dev
 mkdir -p node0/config/gentx
 for i in $(seq 0 $((N-1))); do
   [ "$i" -gt 0 ] && cp "$G" "node$i/config/genesis.json"
-  evmd genesis gentx "val$i" 1000000000000000000000atest $KR --chain-id $CHAIN --gas-prices 10000000atest \
+  units=${STAKE[$i]:-1}
+  evmd genesis gentx "val$i" "${units}000000000000000000000atest" $KR --chain-id $CHAIN --gas-prices 10000000atest \
     --ip "node$i" --home "node$i" --output-document "node0/config/gentx/gentx-$i.json" >/dev/null 2>&1
 done
 evmd genesis collect-gentxs --home node0 >/dev/null 2>&1
 evmd genesis validate --home node0 >/dev/null
+T=$((N+FULL))
+for i in $(seq $N $((T-1))); do
+  evmd init "full$i" --chain-id $CHAIN --default-denom atest --home "node$i" >/dev/null 2>&1
+  echo full > "node$i/algo"
+done
 peers=""
-for i in $(seq 0 $((N-1))); do
+for i in $(seq 0 $((T-1))); do
   peers="${peers:+$peers,}$(evmd comet show-node-id --home "node$i")@node$i:26656"
 done
-for i in $(seq 0 $((N-1))); do
+for i in $(seq 0 $((T-1))); do
   [ "$i" -gt 0 ] && cp "$G" "node$i/config/genesis.json"
   c=node$i/config/config.toml a=node$i/config/app.toml
   sed -i \
@@ -63,7 +75,8 @@ for i in $(seq 0 $((N-1))); do
   sed -i \
     -e 's#127.0.0.1:8545#0.0.0.0:8545#' \
     -e 's#^minimum-gas-prices = .*#minimum-gas-prices = "0atest"#' \
+    -e "s#^snapshot-interval = .*#snapshot-interval = ${SNAPSHOT_INTERVAL:-0}#" \
     "$a"
 done
-echo "init: $N validators ($MODE), chain $CHAIN"
-for i in $(seq 0 $((N-1))); do echo "  node$i $(cat "node$i/algo")"; done
+echo "init: $N validators ($MODE), $FULL full nodes, chain $CHAIN"
+for i in $(seq 0 $((T-1))); do echo "  node$i $(cat "node$i/algo")"; done

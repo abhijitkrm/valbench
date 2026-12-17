@@ -10,7 +10,7 @@
 #   bash pqnet.sh clean                         remove the containers and the node data volume
 #
 # Env: CPUS_PER_NODE=K  pin node I to CPUs I*K .. I*K+K-1 (default: no pinning)
-#      TIMEOUT_COMMIT=1s, LOADKEYS=64
+#      TIMEOUT_COMMIT=1s, LOADKEYS=1024, FULLNODES, STAKES, SNAPSHOT_INTERVAL, PUBKEY_TYPES (see init.sh)
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE"
@@ -50,16 +50,17 @@ case ${1:-} in
     need docker
     docker volume inspect $VOL >/dev/null 2>&1 && { echo "pqnet: volume $VOL exists; run 'bash pqnet.sh clean' first" >&2; exit 1; }
     docker volume create $VOL >/dev/null
-    docker run --rm -e TIMEOUT_COMMIT -e LOADKEYS -e PUBKEY_TYPES -v "$VOL:/net" $IMG bash /kit/init.sh "$2" "$3"
-    echo "$2 $3" > "$HERE/net.txt"
-    compose_file "$2"
+    docker run --rm -e TIMEOUT_COMMIT -e LOADKEYS -e PUBKEY_TYPES -e FULLNODES -e STAKES -e SNAPSHOT_INTERVAL \
+      -v "$VOL:/net" $IMG bash /kit/init.sh "$2" "$3"
+    echo "$2 $3 ${FULLNODES:-0}" > "$HERE/net.txt"
+    compose_file $(( $2 + ${FULLNODES:-0} ))
     ;;
   up)    docker compose -f "$HERE/compose.yml" up -d ;;
   down)  docker compose -f "$HERE/compose.yml" down -t 20 ;;
   logs)  docker logs "pqnet-node${2:-0}-1" 2>&1 | tail -${3:-50} ;;
   status)
-    read -r n mode < "$HERE/net.txt"
-    for i in $(seq 0 $((n-1))); do
+    read -r n mode full < "$HERE/net.txt"
+    for i in $(seq 0 $((n+${full:-0}-1))); do
       printf 'node%d ' "$i"
       curl -s "127.0.0.1:$((26657+10*i))/status" | jq -r '.result.sync_info.latest_block_height + " " + .result.validator_info.pub_key.type' 2>/dev/null || echo down
     done

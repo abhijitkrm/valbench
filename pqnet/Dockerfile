@@ -6,13 +6,15 @@ RUN git clone --filter=blob:none https://github.com/cosmos/evm.git /src \
  && cd /src && git checkout "$EVM_COMMIT"
 WORKDIR /src
 COPY load/ /src/pqbench/load/
+COPY check/ /src/pqbench/check/
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     cd evmd && CGO_ENABLED=1 go build -trimpath -tags netgo -o /out/evmd ./cmd/evmd \
- && cd /src && CGO_ENABLED=0 go build -trimpath -o /out/pqload ./pqbench/load
+ && cd /src && CGO_ENABLED=0 go build -trimpath -o /out/pqload ./pqbench/load \
+ && CGO_ENABLED=0 go build -trimpath -o /out/pqcheck ./pqbench/check
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends jq curl ca-certificates procps \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=build /out/evmd /out/pqload /usr/local/bin/
+COPY --from=build /out/evmd /out/pqload /out/pqcheck /usr/local/bin/
 COPY init.sh /kit/init.sh
 ENV HOME=/tmp
